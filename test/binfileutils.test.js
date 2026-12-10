@@ -223,6 +223,8 @@ describe("binfileutils", function () {
         it("should close the file that it rejects", async () => {
             const fileName = newFileName();
             await writeBinFile(fileName, [[1, pattern(10, 1)]]);
+            const cutFileName = newFileName();
+            fs.writeFileSync(cutFileName, fs.readFileSync(fileName).subarray(0, 30));
 
             // The files that are opened while readBinFile runs
             const handles = [];
@@ -236,13 +238,67 @@ describe("binfileutils", function () {
             try {
                 await assert.rejects(binFileUtils.readBinFile(fileName, "zkey", 1), /Invalid File format/);
                 await assert.rejects(binFileUtils.readBinFile(fileName, "test", 0), /Version not supported/);
+                await assert.rejects(binFileUtils.readBinFile(cutFileName, "test", 1), /The file is not complete/);
             } finally {
                 fs.promises.open = open;
             }
 
-            assert.equal(handles.length, 2);
+            assert.equal(handles.length, 3);
             // The descriptor of a file that is closed is -1
             for (const handle of handles) assert.equal(handle.fd, -1);
+        });
+
+        describe("a file that is not complete", () => {
+            // The header and two sections of 10 and 20 bytes: 12 + (12 + 10) + (12 + 20) bytes
+            let bytes;
+
+            before(async () => {
+                const fileName = newFileName();
+                await writeBinFile(fileName, [[4, pattern(10, 1)], [1, pattern(20, 2)]]);
+                bytes = new Uint8Array(fs.readFileSync(fileName));
+                assert.equal(bytes.length, 66);
+            });
+
+            it("should reject a file of the file system that is cut at any point", async () => {
+                for (let size=0; size<bytes.length; size++) {
+                    const fileName = newFileName();
+                    fs.writeFileSync(fileName, bytes.slice(0, size));
+
+                    await assert.rejects(binFileUtils.readBinFile(fileName, "test", 1), (err) => {
+                        assert.match(err.message, /The file is not complete/, "cut at " + size);
+                        // The error says which file it is
+                        assert.ok(err.message.includes(fileName));
+                        return true;
+                    });
+                }
+            });
+
+            it("should reject a file in memory that is cut at any point", async () => {
+                for (let size=0; size<bytes.length; size++) {
+                    await assert.rejects(
+                        binFileUtils.readBinFile(bytes.slice(0, size), "test", 1),
+                        /The file is not complete/,
+                        "cut at " + size
+                    );
+                }
+            });
+
+            it("should reject a file whose last section says a size that it does not have", async () => {
+                // The size of the last section, at 12 + (12 + 10) + 4, says one byte more
+                const longer = bytes.slice();
+                longer[38] += 1;
+
+                await assert.rejects(binFileUtils.readBinFile(longer, "test", 1), /The file is not complete/);
+            });
+
+            it("should accept the file when it is complete", async () => {
+                const {fd, sections} = await binFileUtils.readBinFile(bytes, "test", 1);
+
+                assert.deepEqual(sections[4], [{p: 24, size: 10}]);
+                assert.deepEqual(sections[1], [{p: 46, size: 20}]);
+
+                await fd.close();
+            });
         });
 
         it("should give the size of the cache and of the pages to fastfile", async () => {

@@ -7,6 +7,14 @@ export async function readBinFile(fileName, type, maxVersion, cacheSize, pageSiz
     const fd = await fastFile.readExisting(fileName, cacheSize, pageSize);
 
     try {
+        // A file that is cut, for example because its download did not finish, is
+        // smaller than what its header and its sections say. What is read after the
+        // end of a file is not content of the file, so nothing is read from there
+        const notComplete = () => new Error((typeof fileName === "string" ? fileName : "File") + ": The file is not complete. It is smaller than its sections");
+
+        // The type (4 bytes), the version (4 bytes) and the number of sections (4 bytes)
+        if (fd.totalSize < 12) throw notComplete();
+
         const b = await fd.read(4);
         let readedType = "";
         for (let i=0; i<4; i++) readedType += String.fromCharCode(b[i]);
@@ -22,6 +30,8 @@ export async function readBinFile(fileName, type, maxVersion, cacheSize, pageSiz
         // Scan sections
         let sections = [];
         for (let i=0; i<nSections; i++) {
+            // The id (4 bytes) and the size (8 bytes) of the section
+            if (fd.pos + 12 > fd.totalSize) throw notComplete();
             let ht = await fd.readULE32();
             let hl = await fd.readULE64();
             if (typeof sections[ht] == "undefined") sections[ht] = [];
@@ -30,7 +40,7 @@ export async function readBinFile(fileName, type, maxVersion, cacheSize, pageSiz
                 size: hl
             });
             fd.pos += hl;
-            if(fd.pos > fd.totalSize) throw new Error("Invalid pointer");
+            if (fd.pos > fd.totalSize) throw notComplete();
         }
 
         return {fd, sections};
