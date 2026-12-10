@@ -200,6 +200,51 @@ describe("binfileutils", function () {
             await fd.close();
         });
 
+        it("should reject a file of another type", async () => {
+            const fileName = newFileName();
+            await writeBinFile(fileName, [[1, pattern(10, 1)]]);
+
+            await assert.rejects(binFileUtils.readBinFile(fileName, "zkey", 1), (err) => {
+                assert.match(err.message, /Invalid File format/);
+                // The error says which file it is
+                assert.ok(err.message.includes(fileName));
+                return true;
+            });
+        });
+
+        it("should reject a version over maxVersion", async () => {
+            const fileName = newFileName();
+            const fd = await binFileUtils.createBinFile(fileName, "test", 2, 0);
+            await fd.close();
+
+            await assert.rejects(binFileUtils.readBinFile(fileName, "test", 1), /Version not supported/);
+        });
+
+        it("should close the file that it rejects", async () => {
+            const fileName = newFileName();
+            await writeBinFile(fileName, [[1, pattern(10, 1)]]);
+
+            // The files that are opened while readBinFile runs
+            const handles = [];
+            const open = fs.promises.open;
+            fs.promises.open = async function (...args) {
+                const handle = await open.apply(this, args);
+                handles.push(handle);
+                return handle;
+            };
+
+            try {
+                await assert.rejects(binFileUtils.readBinFile(fileName, "zkey", 1), /Invalid File format/);
+                await assert.rejects(binFileUtils.readBinFile(fileName, "test", 0), /Version not supported/);
+            } finally {
+                fs.promises.open = open;
+            }
+
+            assert.equal(handles.length, 2);
+            // The descriptor of a file that is closed is -1
+            for (const handle of handles) assert.equal(handle.fd, -1);
+        });
+
         it("should give the size of the cache and of the pages to fastfile", async () => {
             const fileName = newFileName();
             await writeBinFile(fileName, [[1, pattern(10, 1)]]);
