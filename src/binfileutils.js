@@ -6,32 +6,55 @@ export async function readBinFile(fileName, type, maxVersion, cacheSize, pageSiz
 
     const fd = await fastFile.readExisting(fileName, cacheSize, pageSize);
 
-    const b = await fd.read(4);
-    let readedType = "";
-    for (let i=0; i<4; i++) readedType += String.fromCharCode(b[i]);
+    try {
+        // A file that is cut, for example because its download did not finish, is
+        // smaller than what its header and its sections say. What is read after the
+        // end of a file is not content of the file, so nothing is read from there
+        const notComplete = () => new Error((typeof fileName === "string" ? fileName : "File") + ": The file is not complete. It is smaller than its sections");
 
-    if (readedType != type) throw new Error(fileName + ": Invalid File format");
+        // The type (4 bytes), the version (4 bytes) and the number of sections (4 bytes)
+        if (fd.totalSize < 12) throw notComplete();
 
-    let v = await fd.readULE32();
+        const b = await fd.read(4);
+        let readedType = "";
+        for (let i=0; i<4; i++) readedType += String.fromCharCode(b[i]);
 
-    if (v>maxVersion) throw new Error("Version not supported");
+        if (readedType != type) throw new Error(fileName + ": Invalid File format");
 
-    const nSections = await fd.readULE32();
+        let v = await fd.readULE32();
 
-    // Scan sections
-    let sections = [];
-    for (let i=0; i<nSections; i++) {
-        let ht = await fd.readULE32();
-        let hl = await fd.readULE64();
-        if (typeof sections[ht] == "undefined") sections[ht] = [];
-        sections[ht].push({
-            p: fd.pos,
-            size: hl
-        });
-        fd.pos += hl;
+        if (v>maxVersion) throw new Error("Version not supported");
+
+        const nSections = await fd.readULE32();
+
+        // Scan sections
+        let sections = [];
+        for (let i=0; i<nSections; i++) {
+            // The id (4 bytes) and the size (8 bytes) of the section
+            if (fd.pos + 12 > fd.totalSize) throw notComplete();
+            let ht = await fd.readULE32();
+            let hl = await fd.readULE64();
+            if (typeof sections[ht] == "undefined") sections[ht] = [];
+            sections[ht].push({
+                p: fd.pos,
+                size: hl
+            });
+            fd.pos += hl;
+            if (fd.pos > fd.totalSize) throw notComplete();
+        }
+
+        return {fd, sections};
+    } catch (err) {
+        // The file is not returned, so the caller can not close it. A file that is left
+        // open is closed when the garbage collector finds it: Node.js 24 warns about it,
+        // and Node.js 26 throws an error that is not caught
+        try {
+            await fd.close();
+        } catch (errClose) {
+            // The error that is reported is the one of the file
+        }
+        throw err;
     }
-
-    return {fd, sections};
 }
 
 export async function createBinFile(fileName, type, version, nSections, cacheSize, pageSize) {
